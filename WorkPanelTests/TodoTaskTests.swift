@@ -64,4 +64,42 @@ struct TodoTaskTests {
         t.startDate = d
         #expect(t.startDate == d)
     }
+
+    // MARK: - Jira 人名行
+
+    private func jiraTask(reporter: String?, assignee: String?) -> TodoTask {
+        let t = TodoTask(title: "x")
+        t.jiraKey = "AAA-1"
+        t.jiraReporter = reporter
+        t.jiraAssignee = assignee
+        return t
+    }
+
+    @Test func jiraPeopleLineMergesWhenReporterIsAssignee() {
+        #expect(jiraTask(reporter: "高子蒙", assignee: "高子蒙").jiraPeopleLine == "高子蒙")
+    }
+
+    @Test func jiraPeopleLineShowsReporterThenAssignee() {
+        #expect(jiraTask(reporter: "马金龙", assignee: "赵振华").jiraPeopleLine == "马金龙 → 赵振华")
+    }
+
+    @Test func jiraPeopleLineMarksUnassigned() {
+        #expect(jiraTask(reporter: "马金龙", assignee: nil).jiraPeopleLine == "马金龙 → 未分配")
+    }
+
+    @Test func jiraPeopleLineShowsAssigneeAloneWhenNoReporter() {
+        #expect(jiraTask(reporter: nil, assignee: "赵振华").jiraPeopleLine == "赵振华")
+    }
+
+    @Test func jiraPeopleLineNilWithoutPeopleOrJiraKey() {
+        #expect(jiraTask(reporter: nil, assignee: nil).jiraPeopleLine == nil)
+        let plain = TodoTask(title: "x")          // 非 Jira 卡即使带名字也不显示
+        plain.jiraAssignee = "赵振华"
+        #expect(plain.jiraPeopleLine == nil)
+    }
+
+    @Test func jiraPeopleLineKeepsLongNamesIntact() {
+        #expect(jiraTask(reporter: "juhao.pan 潘炬豪", assignee: "WanLi 宋万里").jiraPeopleLine
+                == "juhao.pan 潘炬豪 → WanLi 宋万里")
+    }
 }

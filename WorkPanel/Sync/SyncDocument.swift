@@ -18,6 +18,10 @@ struct SyncTaskDTO: Codable {
     var planOrder: Int
     var urgencyOverride: Bool?
     var modifiedAt: Date
+    var jiraKey: String?
+    var jiraSyncedAt: Date?
+    var jiraAssignee: String?
+    var jiraReporter: String?
 
     init(_ t: TodoTask) {
         id = t.id; title = t.title; notes = t.notes; deadline = t.deadline; startDate = t.startDate
@@ -25,6 +29,8 @@ struct SyncTaskDTO: Codable {
         completedAt = t.completedAt; createdAt = t.createdAt; snoozedUntil = t.snoozedUntil
         recurrenceRaw = t.recurrenceRaw; columnID = t.columnID; boardOrder = t.boardOrder
         planOrder = t.planOrder; urgencyOverride = t.urgencyOverride; modifiedAt = t.modifiedAt
+        jiraKey = t.jiraKey; jiraSyncedAt = t.jiraSyncedAt
+        jiraAssignee = t.jiraAssignee; jiraReporter = t.jiraReporter
     }
 
     func makeModel() -> TodoTask { let t = TodoTask(title: title); apply(to: t); return t }
@@ -35,6 +41,8 @@ struct SyncTaskDTO: Codable {
         t.completedAt = completedAt; t.createdAt = createdAt; t.snoozedUntil = snoozedUntil
         t.recurrenceRaw = recurrenceRaw; t.columnID = columnID; t.boardOrder = boardOrder
         t.planOrder = planOrder; t.urgencyOverride = urgencyOverride; t.modifiedAt = modifiedAt
+        t.jiraKey = jiraKey; t.jiraSyncedAt = jiraSyncedAt
+        t.jiraAssignee = jiraAssignee; t.jiraReporter = jiraReporter
     }
 }
 
@@ -42,12 +50,20 @@ struct SyncColumnDTO: Codable {
     var id: UUID
     var name: String
     var order: Int
+    var sortRaw: String?
+    var sortDescending: Bool?   // v1 旧文档缺此键 → 解码 nil → apply 落 false
     var modifiedAt: Date
 
-    init(_ c: BoardColumn) { id = c.id; name = c.name; order = c.order; modifiedAt = c.modifiedAt }
+    init(_ c: BoardColumn) {
+        id = c.id; name = c.name; order = c.order; sortRaw = c.sortRaw
+        sortDescending = c.sortDescending; modifiedAt = c.modifiedAt
+    }
 
     func makeModel() -> BoardColumn { let c = BoardColumn(name: name, order: order); apply(to: c); return c }
-    func apply(to c: BoardColumn) { c.id = id; c.name = name; c.order = order; c.modifiedAt = modifiedAt }
+    func apply(to c: BoardColumn) {
+        c.id = id; c.name = name; c.order = order; c.sortRaw = sortRaw
+        c.sortDescending = sortDescending ?? false; c.modifiedAt = modifiedAt
+    }
 }
 
 struct SyncDayPlanDTO: Codable {
@@ -61,18 +77,6 @@ struct SyncDayPlanDTO: Codable {
     func apply(to p: DayPlan) { p.committedTaskIDs = committedTaskIDs; p.modifiedAt = modifiedAt }
 }
 
-struct SyncTombstoneDTO: Codable {
-    var id: UUID
-    var kind: String        // TombstoneKind.rawValue
-    var deletedAt: Date
-
-    init(_ t: Tombstone) { id = t.id; kind = t.kindRaw; deletedAt = t.deletedAt }
-
-    func makeModel() -> Tombstone {
-        Tombstone(id: id, kind: TombstoneKind(rawValue: kind) ?? .task, deletedAt: deletedAt)
-    }
-}
-
 struct SyncDocument: Codable {
     static let currentSchemaVersion = 1
 
@@ -82,7 +86,6 @@ struct SyncDocument: Codable {
     var columns: [SyncColumnDTO]
     var dayPlans: [SyncDayPlanDTO]
     var settings: SyncSettingsDTO
-    var tombstones: [SyncTombstoneDTO]? = nil
 
     nonisolated(unsafe) static let encoder: JSONEncoder = {
         let e = JSONEncoder()

@@ -73,31 +73,42 @@ struct SyncDocumentTests {
         #expect(back.modifiedAt == Date(timeIntervalSince1970: 222))
     }
 
-    @Test func tombstoneDTORoundTrips() throws {
-        let t = Tombstone(id: UUID(), kind: .column, deletedAt: Date(timeIntervalSince1970: 123))
-        let dto = SyncTombstoneDTO(t)
-        let data = try SyncDocument.encoder.encode(dto)
-        let back = try SyncDocument.decoder.decode(SyncTombstoneDTO.self, from: data)
-        #expect(back.id == t.id)
-        #expect(back.kind == "column")
-        #expect(back.deletedAt == Date(timeIntervalSince1970: 123))
-        #expect(back.makeModel().kind == .column)
-    }
-
-    @Test func documentMissingTombstonesDecodesAsNil() throws {
-        // tombstones 为 nil → 编码省略该键(模拟旧版本文档)→ 解码回 nil
-        let doc = SyncDocument(schemaVersion: 1, exportedAt: Date(timeIntervalSince1970: 0),
-                               tasks: [], columns: [], dayPlans: [], settings: SyncSettingsDTO())
-        let data = try SyncDocument.encoder.encode(doc)
-        #expect(!(String(data: data, encoding: .utf8) ?? "").contains("tombstones"))
-        let back = try SyncDocument.decoder.decode(SyncDocument.self, from: data)
-        #expect(back.tombstones == nil)
-    }
-
-    @Test func tombstoneDTOUnknownKindFallsBackToTask() throws {
-        var dto = SyncTombstoneDTO(Tombstone(id: UUID(), kind: .task, deletedAt: Date(timeIntervalSince1970: 1)))
-        dto.kind = "unknown_future_kind"
-        #expect(dto.makeModel().kind == .task)
+    @Test func documentWithLegacyTombstonesKeyDecodesAndIgnores() throws {
+        // 旧版导出文件含 "tombstones" 键 → JSONDecoder 忽略未知键,正常解码
+        let json = """
+        {
+          "schemaVersion" : 1,
+          "exportedAt" : "2026-01-01T00:00:00Z",
+          "tasks" : [
+            {
+              "id" : "11111111-1111-1111-1111-111111111111",
+              "title" : "旧任务",
+              "notes" : "",
+              "priorityRaw" : 1,
+              "tags" : [],
+              "isCompleted" : false,
+              "createdAt" : "2026-01-01T00:00:00Z",
+              "boardOrder" : 0,
+              "planOrder" : 0,
+              "modifiedAt" : "2026-01-01T00:00:00Z"
+            }
+          ],
+          "columns" : [],
+          "dayPlans" : [],
+          "settings" : {},
+          "tombstones" : [
+            {
+              "id" : "22222222-2222-2222-2222-222222222222",
+              "kind" : "task",
+              "deletedAt" : "2026-01-02T00:00:00Z"
+            }
+          ]
+        }
+        """
+        let doc = try SyncDocument.decoder.decode(SyncDocument.self, from: Data(json.utf8))
+        #expect(doc.schemaVersion == 1)
+        #expect(doc.tasks.count == 1)
+        #expect(doc.tasks.first?.title == "旧任务")
     }
 
     @Test func taskDTORoundTripsStartDate() throws {
@@ -116,5 +127,75 @@ struct SyncDocumentTests {
         #expect(!(String(data: data, encoding: .utf8) ?? "").contains("startDate"))
         let back = try SyncDocument.decoder.decode(SyncTaskDTO.self, from: data)
         #expect(back.startDate == nil)
+    }
+
+    @Test func syncSettingsRoundTripsJiraKeys() throws {
+        // 独立套件 + removePersistentDomain 清理,避免污染真实偏好
+        let suiteA = "SyncDocTests-Jira-A", suiteB = "SyncDocTests-Jira-B"
+        defer {
+            UserDefaults().removePersistentDomain(forName: suiteA)
+            UserDefaults().removePersistentDomain(forName: suiteB)
+        }
+        let a = UserDefaults(suiteName: suiteA)!
+        a.set("example.atlassian.net", forKey: AppSettings.Key.jiraDomain)
+        a.set("dev@example.com", forKey: AppSettings.Key.jiraEmail)
+        a.set("tok-123", forKey: AppSettings.Key.jiraAPIToken)
+        a.set("project = WP", forKey: AppSettings.Key.jiraJQL)
+
+        let dto = SyncSettings.snapshot(suiteName: suiteA)
+        #expect(dto.jiraDomain == "example.atlassian.net")
+        #expect(dto.jiraEmail == "dev@example.com")
+        #expect(dto.jiraAPIToken == "tok-123")
+        #expect(dto.jiraJQL == "project = WP")
+
+        let data = try SyncDocument.encoder.encode(dto)
+        // denylist 为本机状态,不进导出白名单
+        #expect(!(String(data: data, encoding: .utf8) ?? "").contains("jiraDismissedKeys"))
+        let back = try SyncDocument.decoder.decode(SyncSettingsDTO.self, from: data)
+        #expect(back.jiraDomain == "example.atlassian.net")
+        #expect(back.jiraEmail == "dev@example.com")
+        #expect(back.jiraAPIToken == "tok-123")
+        #expect(back.jiraJQL == "project = WP")
+
+        let b = UserDefaults(suiteName: suiteB)!
+        SyncSettings.apply(back, to: b)
+        #expect(b.string(forKey: AppSettings.Key.jiraDomain) == "example.atlassian.net")
+        #expect(b.string(forKey: AppSettings.Key.jiraEmail) == "dev@example.com")
+        #expect(b.string(forKey: AppSettings.Key.jiraAPIToken) == "tok-123")
+        #expect(b.string(forKey: AppSettings.Key.jiraJQL) == "project = WP")
+    }
+
+    @Test func taskDTORoundTripsJiraFields() throws {
+        let t = TodoTask(title: "x")
+        t.jiraKey = "PROJ-1"
+        t.jiraSyncedAt = Date(timeIntervalSince1970: 100)
+        let dto = SyncTaskDTO(t)
+        let data = try SyncDocument.encoder.encode(dto)
+        let back = try SyncDocument.decoder.decode(SyncTaskDTO.self, from: data)
+        let restored = TodoTask(title: "新模型")
+        back.apply(to: restored)
+        #expect(restored.jiraKey == "PROJ-1")
+        #expect(restored.jiraSyncedAt == Date(timeIntervalSince1970: 100))
+    }
+
+    @Test func taskDTORoundTripsJiraPeople() throws {
+        let t = TodoTask(title: "x")
+        t.jiraAssignee = "赵振华"
+        t.jiraReporter = "马金龙"
+        let back = try SyncDocument.decoder.decode(
+            SyncTaskDTO.self, from: try SyncDocument.encoder.encode(SyncTaskDTO(t)))
+        let restored = TodoTask(title: "新模型")
+        back.apply(to: restored)
+        #expect(restored.jiraAssignee == "赵振华")
+        #expect(restored.jiraReporter == "马金龙")
+    }
+
+    @Test func taskDTOMissingJiraPeopleDecodesAsNil() throws {
+        // 升级前导出的文档没有人名键 → 解码回 nil
+        let t = TodoTask(title: "x")
+        let data = try SyncDocument.encoder.encode(SyncTaskDTO(t))
+        #expect(!(String(data: data, encoding: .utf8) ?? "").contains("jiraAssignee"))
+        let back = try SyncDocument.decoder.decode(SyncTaskDTO.self, from: data)
+        #expect(back.jiraAssignee == nil && back.jiraReporter == nil)
     }
 }

@@ -47,13 +47,31 @@ final class BoardStore {
         column.name = name
     }
 
+    /// 设置列内排序选项;非手动按常用方向写方向位,选手动时清空 sortRaw 且方向归 false(nil 即手动)。
+    func setSort(_ column: BoardColumn, to option: ColumnSortOption) {
+        column.sortRaw = option == .manual ? nil : option.rawValue
+        column.sortDescending = option == .manual ? false : option.preferredDescending
+    }
+
+    /// 翻转列内排序方向;手动排序无方向,不动作。
+    func toggleSortDirection(_ column: BoardColumn) {
+        guard column.sort != .manual else { return }
+        column.sortDescending.toggle()
+    }
+
+    /// 彻底清空列内排序设置(回手动,方向归 false)。
+    func clearSort(_ column: BoardColumn) {
+        column.sortRaw = nil
+        column.sortDescending = false
+    }
+
     /// 按传入数组顺序重新赋 order(0,1,2,…)。
     func reorder(_ ordered: [BoardColumn]) {
         for (i, col) in ordered.enumerated() { col.order = i }
     }
 
     /// 删除列;列内任务移到第一列。至少保留一个活动列(只剩一列时不删)。
-    func delete(_ column: BoardColumn, now: Date = .now) {
+    func delete(_ column: BoardColumn) {
         let cols = columns()
         guard cols.count > 1, let target = cols.first(where: { $0.id != column.id })
         else { return }
@@ -61,9 +79,7 @@ final class BoardStore {
         for task in tasks where task.columnID == column.id {
             task.columnID = target.id
         }
-        let id = column.id
         context.delete(column)
-        context.insert(Tombstone(id: id, kind: .column, deletedAt: now))
     }
 
     /// 把 task 放到目标列「第 index 个卡片之前」(insert-before),并把该列未完成任务的

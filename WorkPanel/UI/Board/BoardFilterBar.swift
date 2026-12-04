@@ -8,6 +8,8 @@ struct BoardFilterBar: View {
     @Query(sort: \Tag.order) private var allTags: [Tag]
 
     @State private var showTags = false
+    @State private var isPullingJira = false
+    @Environment(\.modelContext) private var context
 
     var body: some View {
         HStack(spacing: 10) {
@@ -15,6 +17,8 @@ struct BoardFilterBar: View {
             priorityPills
             urgentPill
             tagButton
+            jiraPullButton
+                .padding(.leading, 20)
             Spacer(minLength: 0)
             if filter.isActive {
                 Button("清除") { filter.clear() }
@@ -41,6 +45,28 @@ struct BoardFilterBar: View {
         .padding(.horizontal, 10).padding(.vertical, 5)
         .background(Theme.surfaceSubtle, in: Capsule(style: .continuous))
         .overlay(Capsule(style: .continuous).stroke(Theme.stroke, lineWidth: 0.6))
+    }
+
+    private var jiraPullButton: some View {
+        Button {
+            guard !isPullingJira else { return }
+            isPullingJira = true
+            Task {
+                _ = await JiraPullRunner.pullNow(context: context, noticeOnSuccess: true)
+                await MainActor.run { isPullingJira = false }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: isPullingJira ? "arrow.triangle.2.circlepath" : "arrow.down.circle")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(isPullingJira ? "拉取中" : "拉取 Jira")
+            }
+            .foregroundStyle(Theme.accentText)
+            .noirPickerPill()
+        }
+        .buttonStyle(.plain)
+        .disabled(isPullingJira)
+        .help(isPullingJira ? "正在拉取 Jira…" : "立即拉取 Jira")
     }
 
     private var priorityPills: some View {

@@ -10,6 +10,7 @@ struct SettingsView: View {
     @State private var launchAtLogin = LaunchAtLogin.isEnabled
     @AppStorage(AppSettings.Key.appearance) private var appearance = Appearance.system.rawValue
     @AppStorage(AppSettings.Key.defaultPriority) private var defaultPriority = Priority.medium.rawValue
+    @AppStorage(AppSettings.Key.boardWidthPercent) private var boardWidthPercent = AppSettings.defaultBoardWidthPercent
     @AppStorage(AppSettings.Key.reminderLeadMinutes) private var leadMinutes = 0
     @AppStorage(AppSettings.Key.notificationSound) private var sound = true
     @AppStorage(AppSettings.Key.mcpEnabled) private var mcpEnabled = false
@@ -18,9 +19,16 @@ struct SettingsView: View {
     @AppStorage(AppSettings.Key.aiBaseURL) private var aiBaseURL = ""
     @AppStorage(AppSettings.Key.aiModel) private var aiModel = ""
     @AppStorage(AppSettings.Key.aiAPIKey) private var aiAPIKey = ""
-    @AppStorage(AppSettings.Key.lanSyncEnabled) private var lanSyncEnabled = false
-    @AppStorage(AppSettings.Key.lanSyncPairingCode) private var lanSyncPairingCode = ""
-    @State private var lanStatus = LANSyncStatus.shared
+    @AppStorage(AppSettings.Key.jiraDomain) private var jiraDomain = ""
+    @AppStorage(AppSettings.Key.jiraEmail) private var jiraEmail = ""
+    @AppStorage(AppSettings.Key.jiraAPIToken) private var jiraAPIToken = ""
+    @AppStorage(AppSettings.Key.jiraJQL) private var jiraJQL = ""
+    @AppStorage(AppSettings.Key.jiraAutoPullMinutes) private var autoPullMinutes = 0
+    @State private var isPulling = false
+    @State private var dismissedKeys: [String] = AppSettings.jiraDismissedKeys
+    @State private var discovered: [JiraDiscoveredStatus] = AppSettings.jiraDiscoveredStatuses
+    @State private var columnMapping: [String: [String: String]] = AppSettings.jiraColumnMapping
+    @Query(sort: \BoardColumn.order) private var boardColumns: [BoardColumn]
 
     @State private var selectedTab: SettingsTab = .shortcuts
 
@@ -37,7 +45,7 @@ struct SettingsView: View {
 
     /// 左侧 tab。rawValue 仅作 Identifiable 用,不持久化。
     private enum SettingsTab: String, CaseIterable, Identifiable {
-        case shortcuts, general, reminder, mcp, ai, lan
+        case shortcuts, general, reminder, mcp, ai, jira
         var id: String { rawValue }
         var label: String {
             switch self {
@@ -46,7 +54,7 @@ struct SettingsView: View {
             case .reminder:  "提醒"
             case .mcp:       "AI 接入"
             case .ai:        "AI 助手"
-            case .lan:       "局域网同步"
+            case .jira:      "Jira 同步"
             }
         }
         var icon: String {
@@ -56,7 +64,7 @@ struct SettingsView: View {
             case .reminder:  "bell"
             case .mcp:       "network"
             case .ai:        "sparkles"
-            case .lan:       "wifi"
+            case .jira:      "arrow.down.circle"
             }
         }
     }
@@ -292,7 +300,7 @@ struct SettingsView: View {
         case .reminder:  reminderSection
         case .mcp:       mcpSection
         case .ai:        aiSection
-        case .lan:       lanSection
+        case .jira:      jiraSection
         }
     }
 
@@ -335,6 +343,22 @@ struct SettingsView: View {
                     .fixedSize()
                     .onChange(of: appearance) { _, raw in
                         (Appearance(rawValue: raw) ?? .system).apply()
+                    }
+                }
+                divider
+                row("看板宽度", systemImage: "arrow.left.and.right") {
+                    HStack(spacing: 8) {
+                        Slider(value: $boardWidthPercent,
+                               in: AppSettings.boardWidthPercentRange,
+                               step: 0.05)
+                            .frame(width: 150)
+                        Text("\(Int((boardWidthPercent * 100).rounded()))%")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(width: 42, alignment: .trailing)
+                    }
+                    .onChange(of: boardWidthPercent) { _, _ in
+                        NotificationCenter.default.post(name: .boardWidthChanged, object: nil)
                     }
                 }
                 divider
@@ -461,46 +485,131 @@ struct SettingsView: View {
             }
     }
 
-    private var lanSection: some View {
-        section("局域网同步", systemImage: "wifi") {
-            row("启用", systemImage: "antenna.radiowaves.left.and.right") {
-                Toggle("", isOn: $lanSyncEnabled)
-                    .labelsHidden().toggleStyle(.switch)
-                    .onChange(of: lanSyncEnabled) { _, _ in
-                        NotificationCenter.default.post(name: .lanSyncSettingsChanged, object: nil)
-                    }
+    // MARK: - Jira 拉取
+
+    private var jiraSection: some View {
+        section("Jira 拉取(单向,不回写)", systemImage: "arrow.down.circle") {
+            row("域名", systemImage: "globe") {
+                TextField("antalpha.atlassian.net", text: $jiraDomain)
+                    .labelsHidden().frame(width: 200).multilineTextAlignment(.trailing)
             }
             divider
-            row("配对码", systemImage: "key") {
-                HStack(spacing: 8) {
-                    TextField("两台 Mac 填同一个", text: $lanSyncPairingCode)
-                        .labelsHidden().frame(width: 180)
-                        .multilineTextAlignment(.trailing)
-                        .onSubmit {
-                            NotificationCenter.default.post(name: .lanSyncSettingsChanged, object: nil)
+            row("邮箱", systemImage: "envelope") {
+                TextField("you@example.com", text: $jiraEmail)
+                    .labelsHidden().frame(width: 200).multilineTextAlignment(.trailing)
+            }
+            divider
+            row("API Token", systemImage: "key") {
+                SecureField("atlassian.com 账户安全页创建", text: $jiraAPIToken)
+                    .labelsHidden().frame(width: 200).multilineTextAlignment(.trailing)
+            }
+            divider
+            DisclosureGroup("高级:自定义 JQL") {
+                TextField(AppSettings.defaultJQL, text: $jiraJQL, axis: .vertical)
+                    .font(.callout)
+                    .textFieldStyle(.plain)
+            }
+            .font(.callout)
+            .foregroundStyle(Theme.textSecondary)
+            divider
+            VStack(alignment: .leading, spacing: 8) {
+                Text("状态 → 列映射")
+                    .font(.callout.weight(.semibold)).foregroundStyle(Theme.textSecondary)
+                if discovered.isEmpty {
+                    Text("拉取一次后,这里会按项目列出出现过的状态")
+                        .font(.callout).foregroundStyle(Theme.textTertiary)
+                } else {
+                    let projects = Dictionary(grouping: discovered, by: \.project)
+                        .sorted { $0.key < $1.key }
+                    ForEach(projects, id: \.key) { project, statuses in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(project)
+                                .font(.callout.weight(.bold)).foregroundStyle(Theme.textPrimary)
+                            ForEach(statuses, id: \.self) { ds in
+                                HStack {
+                                    Text(ds.status)
+                                        .font(.callout).foregroundStyle(Theme.textSecondary)
+                                    Spacer()
+                                    Picker("", selection: mappingBinding(project: ds.project, status: ds.status)) {
+                                        Text("不映射").tag("")
+                                        // 名为「归档」的实列不能作为映射目标(名字被归档选项占用),不列出
+                                        ForEach(boardColumns.filter { $0.name != JiraPullService.archiveMappingValue }) { col in
+                                            Text(col.name).tag(col.name)
+                                        }
+                                        Text("归档").tag(JiraPullService.archiveMappingValue)
+                                    }
+                                    .labelsHidden().fixedSize()
+                                }
+                            }
                         }
-                    Button("生成") {
-                        lanSyncPairingCode = String(UUID().uuidString.prefix(8))
-                        NotificationCenter.default.post(name: .lanSyncSettingsChanged, object: nil)
+                    }
+                }
+            }
+            divider
+            row("自动拉取", systemImage: "timer") {
+                Picker("", selection: $autoPullMinutes) {
+                    Text("关闭").tag(0)
+                    Text("5 分钟").tag(5)
+                    Text("10 分钟").tag(10)
+                    Text("30 分钟").tag(30)
+                    Text("60 分钟").tag(60)
+                }
+                .labelsHidden().fixedSize()
+                .onChange(of: autoPullMinutes) { _, _ in
+                    NotificationCenter.default.post(name: .jiraSettingsChanged, object: nil)
+                }
+            }
+            divider
+            row("拉取", systemImage: "arrow.down.circle") {
+                Button(isPulling ? "拉取中…" : "立即拉取") { runJiraPull() }
+                    .buttonStyle(NoirPillButtonStyle(prominent: true))
+                    .disabled(!AppSettings.jiraConfigured || isPulling)
+            }
+            if !dismissedKeys.isEmpty {
+                divider
+                row("已忽略", systemImage: "eye.slash") {
+                    Button("已忽略 \(dismissedKeys.count) 项 · 恢复") {
+                        AppSettings.jiraResetDismissed()
+                        dismissedKeys = []
                     }
                     .buttonStyle(NoirPillButtonStyle())
                 }
             }
-            divider
-            row("状态", systemImage: "dot.radiowaves.left.and.right") {
-                Text(lanStatus.isRunning ? "运行中" : "已停止")
-                    .font(.callout).foregroundStyle(Theme.textSecondary)
+        }
+        .onAppear {
+            // 外部(如 defaults write)可能改过映射/忽略表,面板出现时同步一次
+            columnMapping = AppSettings.jiraColumnMapping
+            discovered = AppSettings.jiraDiscoveredStatuses
+            dismissedKeys = AppSettings.jiraDismissedKeys
+        }
+    }
+
+    /// (项目,状态) → 列名 的双向绑定;空串 = 不映射(删除该键),写穿到 UserDefaults。
+    private func mappingBinding(project: String, status: String) -> Binding<String> {
+        Binding(
+            get: { columnMapping[project]?[status] ?? "" },
+            set: { newValue in
+                var mapping = columnMapping
+                var byStatus = mapping[project] ?? [:]
+                if newValue.isEmpty { byStatus.removeValue(forKey: status) }
+                else { byStatus[status] = newValue }
+                mapping[project] = byStatus
+                columnMapping = mapping
+                AppSettings.jiraColumnMapping = mapping
             }
-            divider
-            row("已发现设备", systemImage: "laptopcomputer") {
-                Text(lanStatus.peerNames.isEmpty ? "无" : lanStatus.peerNames.joined(separator: "、"))
-                    .font(.callout).foregroundStyle(Theme.textSecondary)
-            }
-            divider
-            row("上次同步", systemImage: "clock.arrow.2.circlepath") {
-                Text(lanStatus.lastSync)
-                    .font(.callout).foregroundStyle(Theme.textSecondary)
-            }
+        )
+    }
+
+    private func runJiraPull() {
+        guard !isPulling else { return }
+        isPulling = true
+        Task {
+            _ = await JiraPullRunner.pullNow(context: SharedModel.container.mainContext,
+                                             noticeOnSuccess: true)
+            isPulling = false
+            dismissedKeys = AppSettings.jiraDismissedKeys
+            discovered = AppSettings.jiraDiscoveredStatuses
+            columnMapping = AppSettings.jiraColumnMapping
         }
     }
 

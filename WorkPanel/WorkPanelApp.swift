@@ -16,7 +16,7 @@ enum SharedModel {
     }()
 
     @MainActor static let container: ModelContainer = {
-        let schema = Schema([TodoTask.self, BoardColumn.self, DayPlan.self, Tombstone.self, Tag.self])
+        let schema = Schema([TodoTask.self, BoardColumn.self, DayPlan.self, Tag.self])
         let config = isUITesting
             ? ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
             : ModelConfiguration(schema: schema, url: storeURL)
@@ -66,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settings = SettingsPanelController()
     private let scheduler = ReminderScheduler()
     private var mcpServer: MCPServer?
-    private var syncCoordinator: SyncCoordinator?
+    private var jiraAutoPullTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppSettings.registerDefaults()
@@ -84,11 +84,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: .mcpSettingsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.restartMCP() }
         }
-        startOrStopMCP()
-        NotificationCenter.default.addObserver(forName: .lanSyncSettingsChanged, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.restartSync() }
+        NotificationCenter.default.addObserver(forName: .boardWidthChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.board.applyWidth() }
         }
-        startOrStopSync()
+        startOrStopMCP()
+        NotificationCenter.default.addObserver(forName: .jiraSettingsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.restartJiraAutoPull() }
+        }
+        restartJiraAutoPull()
         Task { _ = await scheduler.requestAuthorization() }
 
         if SharedModel.isUITesting {
@@ -111,10 +114,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func toggleBoard() {
         if board.isVisible { board.hide(); return }
+        showBoard()
+    }
+
+    private func showBoard() {
         board.show {
             BoardView(onClose: { [weak self] in self?.board.hide() })
                 .modelContainer(SharedModel.container)
         }
+    }
+
+    /// 「重新打开」应用时要不要开看板(NemoNotch 提醒卡点击、Finder 再次打开应用都会触发)。
+    enum ReopenAction { case showBoard, none }
+
+    /// 看板不可见才打开;已可见不收起。
+    static func reopenAction(boardVisible: Bool) -> ReopenAction {
+        boardVisible ? .none : .showBoard
+    }
+
+    /// 不以 hasVisibleWindows 作判据:看板面板不是常规窗口,该值不可靠。
+    /// 返回 false,不让 AppKit 再去重开常规窗口。
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if Self.reopenAction(boardVisible: board.isVisible) == .showBoard { showBoard() }
+        return false
     }
 
     private func toggleAllEdit() {
@@ -128,6 +150,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func toggleSettings() {
         settings.toggle {
             SettingsView(onClose: { [weak self] in self?.settings.hide() })
+                .modelContainer(SharedModel.container)
+        }
+    }
+
+    /// Jira 定时自动拉取:间隔改变(通知)或启动时(重)建;0 = 关闭。
+    private func restartJiraAutoPull() {
+        jiraAutoPullTimer?.invalidate()
+        jiraAutoPullTimer = nil
+        let minutes = AppSettings.jiraAutoPullMinutes
+        LogService.debug("autoPull minutes=\(minutes) configured=\(AppSettings.jiraConfigured)", category: "Jira")
+        guard minutes > 0, AppSettings.jiraConfigured else { return }
+        jiraAutoPullTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(minutes * 60), repeats: true) { _ in
+            Task { @MainActor in
+                _ = await JiraPullRunner.pullNow(context: SharedModel.container.mainContext,
+                                                 noticeOnSuccess: false)
+            }
         }
     }
 
@@ -148,22 +186,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mcpServer?.stop()
         mcpServer = nil
         startOrStopMCP()
-    }
-
-    private func startOrStopSync() {
-        if AppSettings.lanSyncEnabled {
-            let coordinator = SyncCoordinator(context: SharedModel.container.mainContext)
-            coordinator.start()
-            syncCoordinator = coordinator
-        } else {
-            syncCoordinator?.stop()
-            syncCoordinator = nil
-        }
-    }
-
-    private func restartSync() {
-        syncCoordinator?.stop()
-        syncCoordinator = nil
-        startOrStopSync()
     }
 }

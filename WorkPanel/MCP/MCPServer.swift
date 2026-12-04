@@ -5,8 +5,8 @@ import Network
 extension Notification.Name {
     /// Posted by SettingsView when MCP enable/port changes so AppDelegate can restart the server.
     static let mcpSettingsChanged = Notification.Name("mcpSettingsChanged")
-    /// Posted by SettingsView when LAN-sync enable/config changes so AppDelegate can restart the coordinator.
-    static let lanSyncSettingsChanged = Notification.Name("lanSyncSettingsChanged")
+    /// Posted by SettingsView when Jira auto-pull interval changes so AppDelegate can restart the timer.
+    static let jiraSettingsChanged = Notification.Name("jiraSettingsChanged")
 }
 
 @MainActor
@@ -32,7 +32,11 @@ final class MCPServer {
         let params = NWParameters.tcp
         params.requiredInterfaceType = .loopback   // bind 127.0.0.1 only
         guard let nwPort = NWEndpoint.Port(rawValue: port),
-              let l = try? NWListener(using: params, on: nwPort) else { return }
+              let l = try? NWListener(using: params, on: nwPort) else {
+            // 端口被占等绑定失败若静默返回,「开了 MCP 却连不上」无从排查——落日志。
+            LogService.error("MCP server failed to bind port \(port)", category: "MCP")
+            return
+        }
         // Safety: listener runs on queue: .main, so newConnectionHandler fires on the
         // main queue. Use assumeIsolated to re-enter @MainActor without a suspension.
         l.newConnectionHandler = { [weak self] conn in
