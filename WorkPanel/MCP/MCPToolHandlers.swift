@@ -28,6 +28,7 @@ struct PullJiraResult: Codable {
     var insertedTitles: [String] = []
     var updated = 0
     var completed = 0
+    var reopened = 0
     var skipped = 0
     var truncated = false
     var failedMessage: String?
@@ -44,6 +45,7 @@ struct PullJiraResult: Codable {
         insertedTitles = report.insertedTitles
         updated = report.updated
         completed = report.completed
+        reopened = report.reopened
         skipped = report.skipped
         truncated = report.truncated
         failedMessage = report.failedMessage

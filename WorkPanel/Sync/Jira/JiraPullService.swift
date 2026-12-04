@@ -4,19 +4,20 @@ import SwiftData
 struct JiraPullReport: Equatable {
     var inserted = 0
     var insertedTitles: [String] = []  // 本次插入任务的标题("[KEY] summary",含新建即完成)
-    var updated = 0        // 远端字段更新
-    var completed = 0      // 既有任务被标完成(新建即完成计 inserted)
-    var skipped = 0        // 本地优先跳过(含本地已完成)
+    var updated = 0        // Jira 字段确有变化的既有任务
+    var completed = 0      // 本次被标完成(新建即完成计 inserted)
+    var reopened = 0       // 本次由完成恢复为未完成
+    var skipped = 0        // 命中忽略清单(denylist)而未插入
     var truncated = false  // JQL 结果超分页上限(5×50),只拉了前一部分
     var failedMessage: String?
 }
 
 /// Jira → WorkPanel 单向拉取合并引擎。规则(设计定稿):
 /// - 按 `jiraKey` 去重(同 key 多条本地记录取 `createdAt` 最早)
-/// - 本地改过(`modifiedAt > jiraSyncedAt`)则本地优先,跳过远端字段更新
-/// - 完成单向收敛:远端 Done → 本地完成;本地已完成永不回退
-/// - 二段闭单:滑出 JQL 的已关联 issue 用 `issuekey IN` 补查状态
-/// - denylist 只抑制插入,更新与闭单照常
+/// - 完全镜像:Jira 给的字段每次拉取都以远端为准,本地改过也不例外;只在真有变化时才写
+/// - 完成与 Jira 对齐,可进可退
+/// - 二段补查:滑出 JQL 的未完成已关联 issue 用 `issuekey IN` 补查,与主查询走同一个 sync
+/// - denylist 只抑制插入
 /// 时间统一用注入的 `now`;刻意用普通 `save()`(不用 saveTracking),打点由本服务显式控制。
 @MainActor
 struct JiraPullService {
@@ -46,34 +47,20 @@ struct JiraPullService {
             report.failedMessage = "读取本地任务失败:\(error.localizedDescription)"
             return report
         }
-        var targetByKey: [String: TodoTask] = [:]
-        for t in tasks {
-            guard let k = t.jiraKey else { continue }
-            if let existing = targetByKey[k], existing.createdAt <= t.createdAt { continue }
-            targetByKey[k] = t
-        }
+        var targetByKey = Self.earliestByKey(tasks)
 
         var remoteKeys = Set<String>()
         for issue in remote {
             remoteKeys.insert(issue.key)
             if let local = targetByKey[issue.key] {
-                if local.isCompleted { report.skipped += 1; continue }          // 完成永不回退
-                if issue.isDone {
-                    markCompleted(local, now: now)                              // 不动 jiraSyncedAt,保住本地保护
-                    report.completed += 1
-                    continue
-                }
-                if local.modifiedAt > (local.jiraSyncedAt ?? local.modifiedAt) {
-                    report.skipped += 1; continue                               // 本地改过,本地优先
-                }
-                apply(issue, to: local, now: now, context: context)
-                report.updated += 1
+                let change = sync(issue, to: local, now: now, context: context)
+                if change.fieldsChanged { report.updated += 1 }
+                if change.completionChanged { Self.countFlip(of: local, into: &report) }
             } else {
-                guard !dismissed.contains(issue.key) else { continue }          // 删除过的不再插入
+                guard !dismissed.contains(issue.key) else { report.skipped += 1; continue }   // 删除过的不再插入
                 let t = TodoTask(title: "")
-                apply(issue, to: t, now: now, context: context)
                 t.jiraKey = issue.key
-                if issue.isDone { markCompleted(t, now: now) }
+                sync(issue, to: t, now: now, context: context)
                 context.insert(t)
                 targetByKey[issue.key] = t
                 report.insertedTitles.append(t.title)
@@ -81,23 +68,21 @@ struct JiraPullService {
             }
         }
 
-        // 二段闭单:已关联、未完成、且不在本次结果的 key(不排除 dismissed,避免数据陈旧);
+        // 二段补查:已关联、未完成、且不在本次结果的 key(不排除 dismissed,避免数据陈旧);
         // 单次补查上限 = 一页(pageSize),超出留待下轮
         let absent = targetByKey
             .filter { !$0.value.isCompleted && !remoteKeys.contains($0.key) }
             .keys.sorted().prefix(JiraClient.pageSize)
         if !absent.isEmpty {
             let jql = "issuekey IN (" + absent.joined(separator: ", ") + ")"
-            if let statuses = try? await fetcher.search(jql: jql) {
-                let doneKeys = Set(statuses.issues.filter(\.isDone).map(\.key))
-                if !doneKeys.isEmpty {
-                    // await 期间用户可能删除过任务:重新 fetch,拿到的都是活实例(已删的自然不在)
-                    let live = (try? context.fetch(FetchDescriptor<TodoTask>())) ?? []
-                    for local in live where local.jiraKey.map(doneKeys.contains) == true {
-                        guard !local.isCompleted else { continue }
-                        markCompleted(local, now: now)
-                        report.completed += 1
-                    }
+            if let result = try? await fetcher.search(jql: jql) {
+                // await 期间用户可能删除过任务:重新 fetch,拿到的都是活实例(已删的自然不在)
+                let live = Self.earliestByKey((try? context.fetch(FetchDescriptor<TodoTask>())) ?? [])
+                for issue in result.issues {
+                    guard let local = live[issue.key] else { continue }
+                    let change = sync(issue, to: local, now: now, context: context)
+                    if change.fieldsChanged { report.updated += 1 }
+                    if change.completionChanged { Self.countFlip(of: local, into: &report) }
                 }
             }
         }
@@ -115,21 +100,43 @@ struct JiraPullService {
 
     // MARK: - 字段映射
 
-    /// 远端字段应用到任务(插入与更新共用)。不触碰 isCompleted/completedAt/recurrence 等。
+    /// Jira → 任务的单点同步(插入与更新共用):字段逐个比较后赋值,再对齐完成状态。
     /// columnID 由「项目×状态→列名」映射解析;未映射或列名不存在 → nil(显示回退第一列)。
-    private func apply(_ issue: JiraIssue, to t: TodoTask, now: Date, context: ModelContext) {
-        t.title = "[\(issue.key)] \(issue.summary)"
-        t.notes = issue.descriptionText ?? ""
-        t.deadline = Self.deadline(fromDay: issue.duedateDay)
-        t.priority = Self.priority(from: issue.priorityName)
-        if let epic = issue.epicName, epic != "jira" {
-            t.tags = ["jira", epic]
-        } else {
-            t.tags = ["jira"]
+    /// 返回是否有字段赋值、完成状态是否翻转;两者皆否时不碰任务对象
+    /// (无变化的自动拉取若抬高 modifiedAt,导入导出合并会压掉另一台机器的本地改动)。
+    /// 不触碰 startDate/recurrence/snoozedUntil/urgencyOverride/planOrder/boardOrder。
+    private func sync(_ issue: JiraIssue, to t: TodoTask, now: Date, context: ModelContext)
+        -> (fieldsChanged: Bool, completionChanged: Bool) {
+        // 相同值赋值也会让 SwiftData 标记对象已变更,所以逐个先比再写
+        var changed = false
+        let title = "[\(issue.key)] \(issue.summary)"
+        if t.title != title { t.title = title; changed = true }
+        let notes = issue.descriptionText ?? ""
+        if t.notes != notes { t.notes = notes; changed = true }
+        let deadline = Self.deadline(fromDay: issue.duedateDay)
+        if t.deadline != deadline { t.deadline = deadline; changed = true }
+        let priorityRaw = Self.priority(from: issue.priorityName).rawValue
+        if t.priorityRaw != priorityRaw { t.priorityRaw = priorityRaw; changed = true }
+        var tags = ["jira"]
+        if let epic = issue.epicName, epic != "jira" { tags.append(epic) }
+        if t.tags != tags { t.tags = tags; changed = true }
+        let columnID = Self.mappedColumnID(for: issue, in: context)
+        if t.columnID != columnID { t.columnID = columnID; changed = true }
+        if t.jiraAssignee != issue.assigneeName { t.jiraAssignee = issue.assigneeName; changed = true }
+        if t.jiraReporter != issue.reporterName { t.jiraReporter = issue.reporterName; changed = true }
+
+        // 完成与 Jira 对齐;不动 snoozedUntil/recurrence,故不复用 TodoStore.reopen(它会清 snoozedUntil)
+        let done = issue.isDone
+        let flipped = done != t.isCompleted
+        if flipped {
+            t.isCompleted = done
+            t.completedAt = done ? now : nil
         }
-        t.columnID = Self.mappedColumnID(for: issue, in: context)
-        t.modifiedAt = now
-        t.jiraSyncedAt = now
+        if changed || flipped {
+            t.modifiedAt = now
+            t.jiraSyncedAt = now
+        }
+        return (changed, flipped)
     }
 
     /// 项目×状态 → 列名 → 本地列 id;任一环节缺失返回 nil。
@@ -140,10 +147,20 @@ struct JiraPullService {
         return columns.first { $0.name == columnName }?.id
     }
 
-    private func markCompleted(_ t: TodoTask, now: Date) {
-        t.isCompleted = true
-        t.completedAt = now
-        t.modifiedAt = now   // 抬 modifiedAt 让导出/导入按 newest-wins 携带;jiraSyncedAt 刻意不动
+    /// 完成状态翻转的计数:按任务翻转后的状态计入 completed 或 reopened。
+    private static func countFlip(of t: TodoTask, into report: inout JiraPullReport) {
+        if t.isCompleted { report.completed += 1 } else { report.reopened += 1 }
+    }
+
+    /// 本地 jiraKey 索引;同 key 多条取 createdAt 最早为目标(主查询与二段补查共用)。
+    private static func earliestByKey(_ tasks: [TodoTask]) -> [String: TodoTask] {
+        var byKey: [String: TodoTask] = [:]
+        for t in tasks {
+            guard let k = t.jiraKey else { continue }
+            if let existing = byKey[k], existing.createdAt <= t.createdAt { continue }
+            byKey[k] = t
+        }
+        return byKey
     }
 
     /// Highest/Critical/High → high;Low/Lowest → low;其余(含 Medium、nil、站内自定义名)→ medium。
@@ -217,7 +234,7 @@ enum JiraPullRunner {
 
     static func summary(_ r: JiraPullReport) -> String {
         if let msg = r.failedMessage { return msg }
-        var text = "Jira 拉取:新增 \(r.inserted) · 更新 \(r.updated) · 完成 \(r.completed) · 跳过 \(r.skipped)"
+        var text = "Jira 拉取:新增 \(r.inserted) · 更新 \(r.updated) · 完成 \(r.completed) · 重开 \(r.reopened) · 忽略 \(r.skipped)"
         if r.truncated {
             text += " · 结果超 \(JiraClient.maxPages * JiraClient.pageSize) 条已截断"
         }

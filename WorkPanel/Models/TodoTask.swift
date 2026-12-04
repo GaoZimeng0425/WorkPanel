@@ -21,7 +21,7 @@ final class TodoTask {
     var urgencyOverride: Bool?
     var modifiedAt: Date = Date()    // 跨机器同步的最新者胜判定
     var jiraKey: String? = nil
-    var jiraSyncedAt: Date? = nil
+    var jiraSyncedAt: Date? = nil      // 上次拉取实际改动这张卡的时刻(导出与 MCP 在用)
     var jiraAssignee: String? = nil   // Jira 经办人显示名;未分配或非 Jira 任务为 nil
     var jiraReporter: String? = nil   // Jira 报告人显示名;非 Jira 任务为 nil
 

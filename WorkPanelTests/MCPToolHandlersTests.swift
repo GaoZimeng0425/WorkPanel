@@ -194,6 +194,7 @@ struct MCPToolHandlersTests {
         #expect(r.pulled == true)
         #expect(r.inserted == 1)
         #expect(r.insertedTitles == ["[AAA-1] 远端标题"])
+        #expect(r.reopened == 0)
         #expect(r.failedMessage == nil)
         let all = try ctx.fetch(FetchDescriptor<TodoTask>())
         #expect(all.count == 1 && all.first?.jiraKey == "AAA-1")

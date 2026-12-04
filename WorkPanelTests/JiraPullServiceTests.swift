@@ -25,12 +25,14 @@ struct JiraPullServiceTests {
                        priorityName: String? = "Medium",
                        duedateDay: String? = nil,
                        descriptionText: String? = nil,
-                       epicName: String? = nil) -> JiraIssue {
+                       epicName: String? = nil,
+                       assigneeName: String? = nil,
+                       reporterName: String? = nil) -> JiraIssue {
         JiraIssue(key: key, summary: summary, statusName: statusName,
                   statusCategoryKey: statusCategoryKey,
                   projectKey: String(key.split(separator: "-").first ?? ""),
                   priorityName: priorityName, duedateDay: duedateDay, descriptionText: descriptionText,
-                  epicName: epicName)
+                  epicName: epicName, assigneeName: assigneeName, reporterName: reporterName)
     }
 
     private func seedColumns(_ names: [String], in ctx: ModelContext) throws -> [BoardColumn] {
@@ -121,7 +123,7 @@ struct JiraPullServiceTests {
         #expect(t.completedAt == now)
     }
 
-    // MARK: - 更新与本地优先
+    // MARK: - 更新
 
     @Test func secondPullUpdatesUnchangedLocalTask() async throws {
         let ctx = try makeContext()
@@ -136,7 +138,7 @@ struct JiraPullServiceTests {
         #expect(t.jiraSyncedAt == Date(timeIntervalSince1970: 2000))
     }
 
-    @Test func locallyModifiedTaskWinsOnPull() async throws {
+    @Test func remoteFieldsOverwriteLocalEdits() async throws {
         let ctx = try makeContext()
         let fetcher = FakeFetcher(scripts: [[issue(key: "A-1", summary: "旧标题")]])
         _ = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 1000))
@@ -146,25 +148,50 @@ struct JiraPullServiceTests {
         t.modifiedAt = Date(timeIntervalSince1970: 1500)
         await fetcher.schedules([issue(key: "A-1", summary: "远端新标题")])
         let r = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 2000))
-        #expect(r == JiraPullReport(skipped: 1))
-        #expect(t.title == "我的本地改")
-        #expect(t.jiraSyncedAt == Date(timeIntervalSince1970: 1000))   // 基准不动
+        #expect(r == JiraPullReport(updated: 1))
+        #expect(t.title == "[A-1] 远端新标题")
+        #expect(t.modifiedAt == Date(timeIntervalSince1970: 2000))
+        #expect(t.jiraSyncedAt == Date(timeIntervalSince1970: 2000))
     }
 
-    // MARK: - 完成单向收敛
-
-    @Test func completedLocalTaskStaysCompleted() async throws {
+    @Test func unchangedIssueLeavesTaskUntouched() async throws {
         let ctx = try makeContext()
-        let t = TodoTask(title: "[A-1] 本地任务")
-        t.jiraKey = "A-1"
-        t.isCompleted = true
-        t.completedAt = Date(timeIntervalSince1970: 500)
-        ctx.insert(t)
+        let fetcher = FakeFetcher(scripts: [[issue(key: "A-1")]])
+        _ = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 1000))
+        await fetcher.schedules([issue(key: "A-1")])
+        let r = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 2000))
+        #expect(r == JiraPullReport())
+        let t = try #require(try allTasks(ctx).first)
+        #expect(t.modifiedAt == Date(timeIntervalSince1970: 1000))   // 无变化不抬修改时间
+        #expect(t.jiraSyncedAt == Date(timeIntervalSince1970: 1000))
+    }
+
+    @Test func duplicateKeyInOnePageCountsOnce() async throws {
+        let ctx = try makeContext()
+        let r = await pull(FakeFetcher(scripts: [[issue(key: "A-1"), issue(key: "A-1")]]), into: ctx)
+        #expect(r == JiraPullReport(inserted: 1, insertedTitles: ["[A-1] 远端标题"]))
+        #expect(try allTasks(ctx).count == 1)
+    }
+
+    // MARK: - 完成同步
+
+    @Test func openIssueReopensCompletedTask() async throws {
+        let ctx = try makeContext()
+        let fetcher = FakeFetcher(scripts: [[issue(key: "A-1", summary: "本地任务", priorityName: nil)]])
+        _ = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 1000))
+        let t = try #require(try allTasks(ctx).first)
+        t.isCompleted = true                        // 本地勾了完成,Jira 里仍是开放状态
+        t.completedAt = Date(timeIntervalSince1970: 1500)
+        t.snoozedUntil = Date(timeIntervalSince1970: 9000)
         try ctx.save()
-        let r = await pull(FakeFetcher(scripts: [[issue(key: "A-1", statusCategoryKey: "indeterminate")]]),
-                           into: ctx)
-        #expect(r == JiraPullReport(skipped: 1))
-        #expect(t.isCompleted == true)
+        await fetcher.schedules([issue(key: "A-1", summary: "本地任务", priorityName: nil)])
+        let r = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 2000))
+        #expect(r == JiraPullReport(reopened: 1))  // 字段全同,只有完成翻转
+        #expect(t.isCompleted == false)
+        #expect(t.completedAt == nil)
+        #expect(t.snoozedUntil == Date(timeIntervalSince1970: 9000))   // 不动
+        #expect(t.modifiedAt == Date(timeIntervalSince1970: 2000))
+        #expect(t.jiraSyncedAt == Date(timeIntervalSince1970: 2000))
     }
 
     @Test func remoteDoneCompletesLocalTask() async throws {
@@ -178,27 +205,24 @@ struct JiraPullServiceTests {
         let now = Date(timeIntervalSince1970: 2000)
         let r = await pull(FakeFetcher(scripts: [[issue(key: "A-1", statusCategoryKey: "done")]]),
                            into: ctx, now: now)
-        #expect(r == JiraPullReport(completed: 1))
+        #expect(r == JiraPullReport(updated: 1, completed: 1))   // 标题也跟远端
         #expect(t.isCompleted == true)
         #expect(t.completedAt == now)
         #expect(t.modifiedAt == now)
-        #expect(t.jiraSyncedAt == Date(timeIntervalSince1970: 1000))   // 不动
+        #expect(t.jiraSyncedAt == now)
     }
 
-    @Test func remoteDoneOnLocallyModifiedTaskCompletesWithoutLosingProtection() async throws {
+    @Test func remoteDoneFlipsCompletionOnly() async throws {
         let ctx = try makeContext()
-        let t = TodoTask(title: "我的本地改")
-        t.jiraKey = "A-1"
-        t.jiraSyncedAt = Date(timeIntervalSince1970: 1000)
-        t.modifiedAt = Date(timeIntervalSince1970: 1500)   // 本地改过
-        ctx.insert(t)
-        try ctx.save()
-        let r = await pull(FakeFetcher(scripts: [[issue(key: "A-1", statusCategoryKey: "done")]]),
-                           into: ctx, now: Date(timeIntervalSince1970: 2000))
+        let fetcher = FakeFetcher(scripts: [[issue(key: "A-1")]])
+        _ = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 1000))
+        let t = try #require(try allTasks(ctx).first)
+        await fetcher.schedules([issue(key: "A-1", statusCategoryKey: "done")])
+        let r = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 2000))
         #expect(r == JiraPullReport(completed: 1))
         #expect(t.isCompleted == true)
-        #expect(t.title == "我的本地改")                            // 字段未被覆盖
-        #expect(t.jiraSyncedAt == Date(timeIntervalSince1970: 1000)) // 保护仍在,下轮本地优先
+        #expect(t.completedAt == Date(timeIntervalSince1970: 2000))
+        #expect(t.jiraSyncedAt == Date(timeIntervalSince1970: 2000))
     }
 
     // MARK: - 二段闭单
@@ -218,13 +242,27 @@ struct JiraPullServiceTests {
         #expect(try #require(calls.last).contains("issuekey IN"))
     }
 
+    @Test func secondQueryAppliesRemoteFields() async throws {
+        let ctx = try makeContext()
+        let fetcher = FakeFetcher(scripts: [[issue(key: "A-1", assigneeName: "赵振华")]])
+        _ = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 1000))
+        // 第二轮:issue 滑出主 JQL(如被取消分配),二段查询带回未 Done 的最新字段
+        await fetcher.schedules([], [issue(key: "A-1", summary: "新标题")])
+        let r = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 2000))
+        #expect(r == JiraPullReport(updated: 1))
+        let t = try #require(try allTasks(ctx).first)
+        #expect(t.title == "[A-1] 新标题")
+        #expect(t.jiraAssignee == nil)
+        #expect(t.isCompleted == false)
+    }
+
     // MARK: - denylist
 
     @Test func dismissedKeyIsNotReinserted() async throws {
         let ctx = try makeContext()
         let r = await pull(FakeFetcher(scripts: [[issue(key: "D-1")]]),
                            into: ctx, dismissed: ["D-1"])
-        #expect(r == JiraPullReport())
+        #expect(r == JiraPullReport(skipped: 1))
         #expect(try allTasks(ctx).isEmpty)
     }
 
@@ -371,7 +409,7 @@ struct JiraPullServiceTests {
         #expect(t.columnID == cols[1].id)   // Jira 状态变化 → 挪列
     }
 
-    @Test func locallyMovedTaskNotRelocatedByPull() async throws {
+    @Test func pullMovesLocallyDraggedCardBackToMappedColumn() async throws {
         AppSettings.defaults.removeObject(forKey: AppSettings.Key.jiraColumnMapping)
         defer { AppSettings.defaults.removeObject(forKey: AppSettings.Key.jiraColumnMapping) }
         let ctx = try makeContext()
@@ -385,7 +423,7 @@ struct JiraPullServiceTests {
         try ctx.save()
         await fetcher.schedules([issue(key: "OC-1", statusName: "正在进行")])
         _ = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 2000))
-        #expect(t.columnID == cols[2].id)   // 本地优先,不挪
+        #expect(t.columnID == cols[1].id)   // 拖到「测试中」也被搬回映射列「开发中」
     }
 
     @Test func pullRecordsDiscoveredStatuses() async throws {
@@ -396,6 +434,35 @@ struct JiraPullServiceTests {
                                               issue(key: "AAA-2", statusName: "待办")]]), into: ctx)
         let discovered = Set(AppSettings.jiraDiscoveredStatuses.map { "\($0.project)|\($0.status)" })
         #expect(discovered == ["OC|正在进行", "AAA|待办"])
+    }
+
+    // MARK: - 发起人 / 负责人
+
+    @Test func assigneeAndReporterAreStoredOnTask() async throws {
+        let ctx = try makeContext()
+        _ = await pull(FakeFetcher(scripts: [[issue(key: "A-1", assigneeName: "赵振华",
+                                                    reporterName: "马金龙")]]), into: ctx)
+        let t = try #require(try allTasks(ctx).first)
+        #expect(t.jiraAssignee == "赵振华")
+        #expect(t.jiraReporter == "马金龙")
+    }
+
+    @Test func clearedRemoteAssigneeClearsLocalAssignee() async throws {
+        let ctx = try makeContext()
+        let fetcher = FakeFetcher(scripts: [[issue(key: "A-1", assigneeName: "赵振华")]])
+        _ = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 1000))
+        await fetcher.schedules([issue(key: "A-1")])
+        let r = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 2000))
+        #expect(r == JiraPullReport(updated: 1))
+        #expect(try allTasks(ctx).first?.jiraAssignee == nil)
+    }
+
+    // MARK: - 拉取摘要文案
+
+    @Test func summaryMentionsReopenedAndDismissed() {
+        #expect(JiraPullRunner.summary(
+            JiraPullReport(inserted: 1, updated: 2, completed: 3, reopened: 4, skipped: 5))
+            == "Jira 拉取:新增 1 · 更新 2 · 完成 3 · 重开 4 · 忽略 5")
     }
 
     // MARK: - 新任务 NemoNotch 提示文案
