@@ -2,6 +2,8 @@
 
 日期:2026-11-10
 
+> 2026-12-04:「合并规则(核心)」一节与反目标中的「本地已完成的任务被远程复活」已被 [Jira 卡忠实镜像设计](2026-12-04-jira-faithful-mirror-design.md) 取代(Jira 字段无条件跟远端、完成与 Jira 对齐);其余部分继续有效。
+
 ## 意图与动机
 
 用户的正式工作任务在 Jira Cloud(antalpha.atlassian.net)上,日常规划在 WorkPanel。目前要在两个系统间手动切换。希望把分配给自己的 Jira issue 拉取到 WorkPanel,变成正式任务,与个人任务统一进入看板、当日规划与完成勾选。
