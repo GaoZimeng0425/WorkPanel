@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import MarkdownEngine
+import AppKit
 
 /// 创建 / 编辑任务的统一编辑器:单个 markdown 文本域,第一行为标题,其余为备注。
 /// 第一行可用自然语言 token(如「明天 !高 #工作」)设置截止/优先级/标签/重复;
@@ -74,6 +75,12 @@ struct TaskEditorView: View {
     private var isEditing: Bool {
         if case .edit = mode { return true }
         return false
+    }
+
+    /// 编辑态下被编辑的任务;新建为 nil。
+    private var editingTask: TodoTask? {
+        if case .edit(let task) = mode { return task }
+        return nil
     }
 
     private var resolved: (fields: ParsedInput, notes: String) {
@@ -238,6 +245,25 @@ struct TaskEditorView: View {
                         try? context.saveTracking()
                     }
                 )
+            }
+            if let task = editingTask, let key = task.jiraKey {
+                // 只读:人名以 Jira 为准,本地不可编辑
+                let url = AppSettings.jiraBrowseURL(forKey: key)
+                controlRow("Jira") {
+                    if let line = task.jiraPeopleLine {
+                        Text(line)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Button {
+                        if let url { NSWorkspace.shared.open(url) }
+                    } label: {
+                        Label("在 Jira 中打开", systemImage: "arrow.up.right.square")
+                    }
+                    .buttonStyle(NoirPillButtonStyle())
+                    .help(url?.absoluteString ?? "在浏览器中打开")
+                }
             }
         }
     }
