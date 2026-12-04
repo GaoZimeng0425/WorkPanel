@@ -177,4 +177,25 @@ struct SyncDocumentTests {
         #expect(restored.jiraKey == "PROJ-1")
         #expect(restored.jiraSyncedAt == Date(timeIntervalSince1970: 100))
     }
+
+    @Test func taskDTORoundTripsJiraPeople() throws {
+        let t = TodoTask(title: "x")
+        t.jiraAssignee = "赵振华"
+        t.jiraReporter = "马金龙"
+        let back = try SyncDocument.decoder.decode(
+            SyncTaskDTO.self, from: try SyncDocument.encoder.encode(SyncTaskDTO(t)))
+        let restored = TodoTask(title: "新模型")
+        back.apply(to: restored)
+        #expect(restored.jiraAssignee == "赵振华")
+        #expect(restored.jiraReporter == "马金龙")
+    }
+
+    @Test func taskDTOMissingJiraPeopleDecodesAsNil() throws {
+        // 升级前导出的文档没有人名键 → 解码回 nil
+        let t = TodoTask(title: "x")
+        let data = try SyncDocument.encoder.encode(SyncTaskDTO(t))
+        #expect(!(String(data: data, encoding: .utf8) ?? "").contains("jiraAssignee"))
+        let back = try SyncDocument.decoder.decode(SyncTaskDTO.self, from: data)
+        #expect(back.jiraAssignee == nil && back.jiraReporter == nil)
+    }
 }

@@ -20,6 +20,8 @@ struct SyncTaskDTO: Codable {
     var modifiedAt: Date
     var jiraKey: String?
     var jiraSyncedAt: Date?
+    var jiraAssignee: String?
+    var jiraReporter: String?
 
     init(_ t: TodoTask) {
         id = t.id; title = t.title; notes = t.notes; deadline = t.deadline; startDate = t.startDate
@@ -28,6 +30,7 @@ struct SyncTaskDTO: Codable {
         recurrenceRaw = t.recurrenceRaw; columnID = t.columnID; boardOrder = t.boardOrder
         planOrder = t.planOrder; urgencyOverride = t.urgencyOverride; modifiedAt = t.modifiedAt
         jiraKey = t.jiraKey; jiraSyncedAt = t.jiraSyncedAt
+        jiraAssignee = t.jiraAssignee; jiraReporter = t.jiraReporter
     }
 
     func makeModel() -> TodoTask { let t = TodoTask(title: title); apply(to: t); return t }
@@ -39,6 +42,7 @@ struct SyncTaskDTO: Codable {
         t.recurrenceRaw = recurrenceRaw; t.columnID = columnID; t.boardOrder = boardOrder
         t.planOrder = planOrder; t.urgencyOverride = urgencyOverride; t.modifiedAt = modifiedAt
         t.jiraKey = jiraKey; t.jiraSyncedAt = jiraSyncedAt
+        t.jiraAssignee = jiraAssignee; t.jiraReporter = jiraReporter
     }
 }
 

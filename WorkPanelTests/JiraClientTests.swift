@@ -220,4 +220,38 @@ struct JiraClientTests {
         #expect(AppSettings.jiraBrowseURL(forKey: "OC-1597")?.absoluteString
                 == "https://antalpha.atlassian.net/browse/OC-1597")
     }
+
+    // MARK: - 发起人 / 负责人
+
+    @Test func parseExtractsAssigneeAndReporterNames() throws {
+        var j = issueJSON(key: "OC-1")
+        var f = j["fields"] as! [String: Any]
+        f["assignee"] = ["displayName": "赵振华"]
+        f["reporter"] = ["displayName": "马金龙"]
+        j["fields"] = f
+        let (issues, _) = try JiraClient.parseIssues(try responseData(issues: [j]))
+        #expect(issues.first?.assigneeName == "赵振华")
+        #expect(issues.first?.reporterName == "马金龙")
+    }
+
+    @Test func parseTreatsUnassignedAndMissingAsNil() throws {
+        var j = issueJSON(key: "OC-2")
+        var f = j["fields"] as! [String: Any]
+        f["assignee"] = NSNull()
+        j["fields"] = f
+        let (issues, _) = try JiraClient.parseIssues(try responseData(issues: [j]))
+        #expect(issues.first?.assigneeName == nil)     // assignee 为 null
+        #expect(issues.first?.reporterName == nil)     // 字段缺失
+    }
+
+    @Test func parseTreatsBlankDisplayNameAsMissing() throws {
+        var j = issueJSON(key: "OC-3")
+        var f = j["fields"] as! [String: Any]
+        f["assignee"] = ["displayName": "  "]
+        f["reporter"] = ["displayName": ""]
+        j["fields"] = f
+        let (issues, _) = try JiraClient.parseIssues(try responseData(issues: [j]))
+        #expect(issues.first?.assigneeName == nil)
+        #expect(issues.first?.reporterName == nil)
+    }
 }

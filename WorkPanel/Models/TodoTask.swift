@@ -22,6 +22,8 @@ final class TodoTask {
     var modifiedAt: Date = Date()    // 跨机器同步的最新者胜判定
     var jiraKey: String? = nil
     var jiraSyncedAt: Date? = nil
+    var jiraAssignee: String? = nil   // Jira 经办人显示名;未分配或非 Jira 任务为 nil
+    var jiraReporter: String? = nil   // Jira 报告人显示名;非 Jira 任务为 nil
 
     var priority: Priority {
         get { Priority(rawValue: priorityRaw) ?? .medium }

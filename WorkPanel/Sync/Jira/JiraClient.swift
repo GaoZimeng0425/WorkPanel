@@ -14,6 +14,8 @@ nonisolated struct JiraIssue: Equatable, Sendable {
     var duedateDay: String?       // "2026-11-20" 原样;缺省 nil
     var descriptionText: String?  // ADF 提取的纯文本;无 description 时 nil
     var epicName: String?         // 父 Epic 的名称(如 "1.5"/"TUI");无 Epic 父时 nil
+    var assigneeName: String?     // 经办人显示名;未分配时 nil
+    var reporterName: String?     // 报告人显示名;缺失时 nil
 }
 
 /// search 结果:issues + 是否因分页上限截断。
@@ -46,7 +48,8 @@ nonisolated enum JiraError: LocalizedError {
 nonisolated struct JiraClient: JiraFetching {
     static let maxPages = 5
     static let pageSize = 50
-    private static let fields = ["summary", "status", "priority", "duedate", "description", "parent"]
+    private static let fields = ["summary", "status", "priority", "duedate", "description", "parent",
+                                 "assignee", "reporter"]
 
     /// 单页请求:入参为请求体 JSON,返回响应体。生产走 URLSession,测试注入替身。
     typealias PageSender = @Sendable ([String: Any]) async throws -> Data
@@ -116,7 +119,9 @@ nonisolated struct JiraClient: JiraFetching {
                 priorityName: dto.fields?.priority?.name,
                 duedateDay: dto.fields?.duedate,
                 descriptionText: dto.fields?.description.map(adfPlainText),
-                epicName: dto.fields?.epicParentName
+                epicName: dto.fields?.epicParentName,
+                assigneeName: dto.fields?.assignee?.name,
+                reporterName: dto.fields?.reporter?.name
             )
         }
         return (issues, resp.nextPageToken)
@@ -173,6 +178,8 @@ private nonisolated struct FieldsDTO: Codable {
     var duedate: String?
     var description: ADFNode?
     var parent: ParentDTO?
+    var assignee: UserDTO?
+    var reporter: UserDTO?
 }
 
 private nonisolated struct StatusDTO: Codable {
@@ -186,6 +193,17 @@ private nonisolated struct StatusCategoryDTO: Codable {
 
 private nonisolated struct PriorityDTO: Codable {
     var name: String?
+}
+
+/// Jira 用户:只取显示名;缺失或空白视为无人。
+private nonisolated struct UserDTO: Codable {
+    var displayName: String?
+
+    var name: String? {
+        guard let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else { return nil }
+        return name
+    }
 }
 
 private nonisolated struct ParentDTO: Codable {
