@@ -114,10 +114,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func toggleBoard() {
         if board.isVisible { board.hide(); return }
+        showBoard()
+    }
+
+    private func showBoard() {
         board.show {
             BoardView(onClose: { [weak self] in self?.board.hide() })
                 .modelContainer(SharedModel.container)
         }
+    }
+
+    /// 「重新打开」应用时要不要开看板(NemoNotch 提醒卡点击、Finder 再次打开应用都会触发)。
+    enum ReopenAction { case showBoard, none }
+
+    /// 看板不可见才打开;已可见不收起。
+    static func reopenAction(boardVisible: Bool) -> ReopenAction {
+        boardVisible ? .none : .showBoard
+    }
+
+    /// 不以 hasVisibleWindows 作判据:看板面板不是常规窗口,该值不可靠。
+    /// 返回 false,不让 AppKit 再去重开常规窗口。
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if Self.reopenAction(boardVisible: board.isVisible) == .showBoard { showBoard() }
+        return false
     }
 
     private func toggleAllEdit() {
