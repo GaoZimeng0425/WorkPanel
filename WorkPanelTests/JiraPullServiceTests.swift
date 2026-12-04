@@ -436,6 +436,83 @@ struct JiraPullServiceTests {
         #expect(discovered == ["OC|正在进行", "AAA|待办"])
     }
 
+    // MARK: - 归档映射
+
+    @Test func statusMappedToArchiveInsertsAsCompleted() async throws {
+        AppSettings.defaults.removeObject(forKey: AppSettings.Key.jiraColumnMapping)
+        defer { AppSettings.defaults.removeObject(forKey: AppSettings.Key.jiraColumnMapping) }
+        let ctx = try makeContext()
+        _ = try seedColumns(["计划中", "开发中"], in: ctx)
+        AppSettings.jiraColumnMapping = ["AAA": ["已拒绝": JiraPullService.archiveMappingValue]]
+        let r = await pull(FakeFetcher(scripts: [[issue(key: "AAA-1", statusName: "已拒绝")]]), into: ctx)
+        #expect(r == JiraPullReport(inserted: 1, insertedTitles: ["[AAA-1] 远端标题"]))
+        let t = try #require(try allTasks(ctx).first)
+        #expect(t.isCompleted == true)   // statusCategory 非 done,靠归档映射完成
+        #expect(t.columnID == nil)
+    }
+
+    @Test func removingArchiveMappingReopensTaskIntoMappedColumn() async throws {
+        AppSettings.defaults.removeObject(forKey: AppSettings.Key.jiraColumnMapping)
+        defer { AppSettings.defaults.removeObject(forKey: AppSettings.Key.jiraColumnMapping) }
+        let ctx = try makeContext()
+        let cols = try seedColumns(["计划中", "开发中"], in: ctx)
+        AppSettings.jiraColumnMapping = ["AAA": ["已拒绝": JiraPullService.archiveMappingValue]]
+        let fetcher = FakeFetcher(scripts: [[issue(key: "AAA-1", statusName: "已拒绝")]])
+        _ = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 1000))
+        AppSettings.jiraColumnMapping = ["AAA": ["已拒绝": "开发中"]]   // 用户把归档改回某一列
+        await fetcher.schedules([issue(key: "AAA-1", statusName: "已拒绝")])
+        let r = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 2000))
+        #expect(r == JiraPullReport(updated: 1, reopened: 1))
+        let t = try #require(try allTasks(ctx).first)
+        #expect(t.isCompleted == false)
+        #expect(t.columnID == cols[1].id)
+    }
+
+    @Test func archiveMappingValueBeatsColumnNamedArchive() async throws {
+        AppSettings.defaults.removeObject(forKey: AppSettings.Key.jiraColumnMapping)
+        defer { AppSettings.defaults.removeObject(forKey: AppSettings.Key.jiraColumnMapping) }
+        let ctx = try makeContext()
+        _ = try seedColumns(["计划中", "归档"], in: ctx)
+        AppSettings.jiraColumnMapping = ["AAA": ["已拒绝": JiraPullService.archiveMappingValue]]
+        _ = await pull(FakeFetcher(scripts: [[issue(key: "AAA-1", statusName: "已拒绝")]]), into: ctx)
+        let t = try #require(try allTasks(ctx).first)
+        #expect(t.isCompleted == true)   // 走归档,不是名为「归档」的那一列
+        #expect(t.columnID == nil)
+    }
+
+    @Test func missingMappedColumnClearsColumnOnUpdate() async throws {
+        AppSettings.defaults.removeObject(forKey: AppSettings.Key.jiraColumnMapping)
+        defer { AppSettings.defaults.removeObject(forKey: AppSettings.Key.jiraColumnMapping) }
+        let ctx = try makeContext()
+        let cols = try seedColumns(["计划中", "开发中"], in: ctx)
+        AppSettings.jiraColumnMapping = ["OC": ["正在进行": "开发中"]]
+        let fetcher = FakeFetcher(scripts: [[issue(key: "OC-1", statusName: "正在进行")]])
+        _ = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 1000))
+        BoardStore(context: ctx).delete(cols[1])   // 映射指向的列被删除,列内任务移到第一列
+        try ctx.save()
+        await fetcher.schedules([issue(key: "OC-1", statusName: "正在进行")])
+        let r = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 2000))
+        #expect(r == JiraPullReport(updated: 1))
+        #expect(try allTasks(ctx).first?.columnID == nil)   // 列名不存在 → nil(显示回退第一列)
+    }
+
+    @Test func secondQueryStatusesJoinDiscoveredStatuses() async throws {
+        AppSettings.defaults.removeObject(forKey: AppSettings.Key.jiraDiscoveredStatuses)
+        AppSettings.defaults.removeObject(forKey: AppSettings.Key.jiraColumnMapping)
+        defer {
+            AppSettings.defaults.removeObject(forKey: AppSettings.Key.jiraDiscoveredStatuses)
+            AppSettings.defaults.removeObject(forKey: AppSettings.Key.jiraColumnMapping)
+        }
+        let ctx = try makeContext()
+        let fetcher = FakeFetcher(scripts: [[issue(key: "A-1")]])
+        _ = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 1000))
+        // 第二轮:A-1 滑出主 JQL,二段补查带回它的新状态
+        await fetcher.schedules([], [issue(key: "A-1", statusName: "已暂停")])
+        _ = await pull(fetcher, into: ctx, now: Date(timeIntervalSince1970: 2000))
+        let discovered = Set(AppSettings.jiraDiscoveredStatuses.map { "\($0.project)|\($0.status)" })
+        #expect(discovered == ["A|已暂停"])   // 整体替换为主查询 ∪ 二段补查
+    }
+
     // MARK: - 发起人 / 负责人
 
     @Test func assigneeAndReporterAreStoredOnTask() async throws {

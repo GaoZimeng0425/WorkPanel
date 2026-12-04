@@ -25,6 +25,9 @@ struct JiraPullService {
 
     init(fetcher: any JiraFetching) { self.fetcher = fetcher }
 
+    /// 状态→列映射里的保留值:映射到它即视为归档(= 本地完成),不是看板列名。
+    static let archiveMappingValue = "归档"
+
     func pull(context: ModelContext, dismissedKeys: [String], now: Date = .now) async -> JiraPullReport {
         var report = JiraPullReport()
         let dismissed = Set(dismissedKeys)
@@ -73,9 +76,11 @@ struct JiraPullService {
         let absent = targetByKey
             .filter { !$0.value.isCompleted && !remoteKeys.contains($0.key) }
             .keys.sorted().prefix(JiraClient.pageSize)
+        var seenIssues = remote   // 主查询 ∪ 二段补查见过的 issue,用于状态发现
         if !absent.isEmpty {
             let jql = "issuekey IN (" + absent.joined(separator: ", ") + ")"
             if let result = try? await fetcher.search(jql: jql) {
+                seenIssues += result.issues
                 // await 期间用户可能删除过任务:重新 fetch,拿到的都是活实例(已删的自然不在)
                 let live = Self.earliestByKey((try? context.fetch(FetchDescriptor<TodoTask>())) ?? [])
                 for issue in result.issues {
@@ -88,7 +93,7 @@ struct JiraPullService {
         }
 
         // 记录本次发现过的 (项目, 状态),整体替换,供设置面板渲染映射行
-        AppSettings.jiraDiscoveredStatuses = Set(remote.map {
+        AppSettings.jiraDiscoveredStatuses = Set(seenIssues.map {
             JiraDiscoveredStatus(project: $0.projectKey, status: $0.statusName)
         }).sorted { ($0.project, $0.status) < ($1.project, $1.status) }
 
@@ -125,8 +130,9 @@ struct JiraPullService {
         if t.jiraAssignee != issue.assigneeName { t.jiraAssignee = issue.assigneeName; changed = true }
         if t.jiraReporter != issue.reporterName { t.jiraReporter = issue.reporterName; changed = true }
 
-        // 完成与 Jira 对齐;不动 snoozedUntil/recurrence,故不复用 TodoStore.reopen(它会清 snoozedUntil)
-        let done = issue.isDone
+        // 完成与 Jira 对齐(远端 Done 或状态映射到归档);不动 snoozedUntil/recurrence,
+        // 故不复用 TodoStore.reopen(它会清 snoozedUntil)
+        let done = issue.isDone || Self.isMappedToArchive(issue)
         let flipped = done != t.isCompleted
         if flipped {
             t.isCompleted = done
@@ -139,9 +145,15 @@ struct JiraPullService {
         return (changed, flipped)
     }
 
-    /// 项目×状态 → 列名 → 本地列 id;任一环节缺失返回 nil。
+    /// 该 issue 的状态被映射到「归档」;判定先于列名查找(真有列叫「归档」也走归档)。
+    private static func isMappedToArchive(_ issue: JiraIssue) -> Bool {
+        AppSettings.jiraColumnMapping[issue.projectKey]?[issue.statusName] == archiveMappingValue
+    }
+
+    /// 项目×状态 → 列名 → 本地列 id;归档映射或任一环节缺失返回 nil。
     private static func mappedColumnID(for issue: JiraIssue, in context: ModelContext) -> UUID? {
-        guard let columnName = AppSettings.jiraColumnMapping[issue.projectKey]?[issue.statusName]
+        guard !isMappedToArchive(issue),
+              let columnName = AppSettings.jiraColumnMapping[issue.projectKey]?[issue.statusName]
         else { return nil }
         let columns = (try? context.fetch(FetchDescriptor<BoardColumn>())) ?? []
         return columns.first { $0.name == columnName }?.id

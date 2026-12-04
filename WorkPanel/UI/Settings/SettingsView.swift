@@ -532,9 +532,11 @@ struct SettingsView: View {
                                     Spacer()
                                     Picker("", selection: mappingBinding(project: ds.project, status: ds.status)) {
                                         Text("不映射").tag("")
-                                        ForEach(boardColumns) { col in
+                                        // 名为「归档」的实列不能作为映射目标(名字被归档选项占用),不列出
+                                        ForEach(boardColumns.filter { $0.name != JiraPullService.archiveMappingValue }) { col in
                                             Text(col.name).tag(col.name)
                                         }
+                                        Text("归档").tag(JiraPullService.archiveMappingValue)
                                     }
                                     .labelsHidden().fixedSize()
                                 }
