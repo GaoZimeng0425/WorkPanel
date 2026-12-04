@@ -44,6 +44,19 @@ final class TodoTask {
         return d <= now.addingTimeInterval(Self.urgentWindow)
     }
 
+    /// Jira 卡的人名行文案(卡片与详情共用):发起人 → 负责人。
+    /// 两人相同只显示一个名字;未分配显示「未分配」;非 Jira 卡或两人皆无时为 nil。
+    var jiraPeopleLine: String? {
+        guard jiraKey != nil else { return nil }
+        switch (jiraReporter, jiraAssignee) {
+        case let (reporter?, assignee?) where reporter == assignee: return reporter
+        case let (reporter?, assignee?): return "\(reporter) → \(assignee)"
+        case let (reporter?, nil): return "\(reporter) → 未分配"
+        case (nil, let assignee?): return assignee
+        case (nil, nil): return nil
+        }
+    }
+
     init(title: String,
          notes: String = "",
          deadline: Date? = nil,

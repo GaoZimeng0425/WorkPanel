@@ -57,6 +57,16 @@ struct TaskCardView<Trailing: View>: View {
                             .lineLimit(1)
                     }
                 }
+
+                if let line = task.jiraPeopleLine {
+                    HStack(spacing: 4) {
+                        Image(systemName: "person.2")
+                        Text(line)
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                }
             }
 
             Spacer(minLength: 0)
