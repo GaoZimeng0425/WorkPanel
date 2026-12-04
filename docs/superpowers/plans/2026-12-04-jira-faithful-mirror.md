@@ -12,8 +12,7 @@
 
 ## Global Constraints
 
-- 测试只跑单元包,不跑、不新增任何 UI 测试。套件级命令:`rtk test $TEST/<Suite>`,全量:`rtk test $TEST`,其中
-  `TEST="xcodebuild test -project WorkPanel.xcodeproj -scheme WorkPanel -destination platform=macOS -only-testing:WorkPanelTests CODE_SIGNING_ALLOWED=NO"`
+- 测试只跑单元包,不跑、不新增任何 UI 测试。全量命令:`xcodebuild test -project WorkPanel.xcodeproj -scheme WorkPanel -destination 'platform=macOS' -only-testing:WorkPanelTests CODE_SIGNING_ALLOWED=NO`,用 `rtk test` 包一层只看失败。只跑单个套件时在 `WorkPanelTests` 后接 `/<Suite>`。下文 `$TEST` 指全量命令,`$TEST/<Suite>` 指接了套件名的形式。
 - 提交用 Conventional Commits 带 scope;`git add` 只加明确路径,不带 `.zcode/`、`skills-lock.json`
 - `TodoTask` 新属性必须是带默认值的可选属性(轻量迁移)
 - 摘要文案逐字:`Jira 拉取:新增 N · 更新 N · 完成 N · 重开 N · 忽略 N`
